@@ -1,0 +1,66 @@
+name: Build APK
+
+on:
+  push:
+    paths:
+      - 'ChiTieu-project.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Giải nén ChiTieu-project.zip
+        run: unzip -q ChiTieu-project.zip -d src
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Build APK (ký bằng khóa cố định)
+        working-directory: src/ChiTieu
+        run: gradle assembleRelease --no-daemon
+
+      - name: Lấy số phiên bản
+        id: ver
+        working-directory: src/ChiTieu
+        run: |
+          VC=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts | head -1)
+          VN=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          echo "code=$VC" >> "$GITHUB_OUTPUT"
+          echo "name=$VN" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/ChiTieu-v$VN.apk"
+
+      - name: Đăng lên Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.code }}
+          name: Chi tiêu ${{ steps.ver.outputs.name }}
+          files: ChiTieu-v${{ steps.ver.outputs.name }}.apk
+          make_latest: true
+
+      - name: Cập nhật version.json (để app báo có bản mới)
+        env:
+          VC: ${{ steps.ver.outputs.code }}
+          VN: ${{ steps.ver.outputs.name }}
+          REPO: ${{ github.repository }}
+        run: |
+          jq -n --argjson vc "$VC" --arg vn "$VN" \
+            --arg url "https://github.com/$REPO/releases/latest" \
+            --arg notes "Phiên bản $VN đã sẵn sàng." \
+            '{versionCode:$vc,versionName:$vn,url:$url,notes:$notes}' > version.json
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add version.json
+          git commit -m "Cập nhật version.json lên $VN" || exit 0
+          git push
